@@ -1,0 +1,1 @@
+{"skeleton":{"hash":"17lvPzn/pFg","spine":"4.0.64","x":-10.56,"y":-13.64,"width":20.06,"height":26.04},"bones":[{"name":"root","rotation":-0.13}],"slots":[{"name":"empty","bone":"root","attachment":"empty"}],"skins":[{"name":"default","attachments":{"empty":{"empty":{"x":-0.53,"y":-0.62,"width":20,"height":26}}}}],"animations":{"enter":{},"loop":{}}}

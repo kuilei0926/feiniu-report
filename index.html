@@ -1,0 +1,203 @@
+<!DOCTYPE html><html lang="zh-cn"><head>
+<script>
+/* static report page: hash payload injection + legacy asset URL rewrite + stat suppression */
+(function(){
+  if (window.__netBlocked) return;
+  window.__netBlocked = true;
+
+  var blocked = /stat6\.y\.qq\.com|i2\.y\.qq\.com\/snap_share|u6\.y\.qq\.com|stat\.y\.qq\.com|y\.gtimg\.cn\/music\/h5\/lib\/js\/async\/ping/i;
+
+  /* ---- legacy asset URL rewrite -> ./assets/ ---- */
+  var PHOTO_NEW = /^https?:\/\/y\.qq\.com\/music\/photo_new\/(T\d{3}R\d+x\d+M[^?]+)\.(jpe?g|png)(\?.*)?$/i;
+  function localizeUrl(u) {
+    var s = String(u);
+    var m = PHOTO_NEW.exec(s);
+    if (m) return './avatar/' + m[1] + '.' + m[2].toLowerCase();
+    s = s.replace(/^https?:\/\/(?:dldir1\.qq\.com|y\.gtimg\.cn|y\.qq\.com)\//i, './assets/');
+    s = s.replace(/^\/\/(?:y\.gtimg\.cn|y\.qq\.com)\//i, './assets/');
+    s = s.replace(/^\/(?:dldir1\.qq\.com|y\.gtimg\.cn|y\.qq\.com)\//, './assets/');
+    return s;
+  }
+
+  /* ---- report data injected via #report-payload=<base64url(json)> ---- */
+  var reportEnvelope = null;
+  try {
+    var raw = decodeURIComponent((location.hash||'').replace(/^#/, ''));
+    var iq = raw.indexOf('report-payload=');
+    if (iq >= 0) {
+      var b64 = raw.slice(iq + 'report-payload='.length);
+      var bin = atob(b64.replace(/-/g,'+').replace(/_/g,'/'));
+      reportEnvelope = JSON.parse(new TextDecoder().decode(
+        new Uint8Array([].map.call(bin, function(c){ return c.charCodeAt(0); }))
+      ));
+    }
+  } catch (e) { console.warn('report-payload parse failed', e); }
+
+  var RealXHR = window.XMLHttpRequest;
+  function MockXHR() { this._l = {}; this._on = {}; }
+  MockXHR.prototype.open = function(m, u, async){ this._m=m; this._u=localizeUrl(u); this._async = async !== false; };
+  MockXHR.prototype.setRequestHeader = function(){};
+  MockXHR.prototype.overrideMimeType = function(){};
+  MockXHR.prototype.abort = function(){ if(this._real) this._real.abort(); };
+  MockXHR.prototype.getAllResponseHeaders = function(){ if(this._real) return this._real.getAllResponseHeaders(); return ''; };
+  MockXHR.prototype.getResponseHeader = function(h){ if(this._real) return this._real.getResponseHeader(h); return null; };
+  MockXHR.prototype.addEventListener = function(t, f){ this._l[t]=f; };
+  MockXHR.prototype.removeEventListener = function(t){ delete this._l[t]; };
+  MockXHR.prototype._setOn = function(t, f){
+    if (typeof f === 'function') { this._l[t] = f; } else { delete this._l[t]; }
+  };
+  Object.defineProperty(MockXHR.prototype, 'onreadystatechange', { get(){ return this._l.readystatechange || null; }, set(f){ this._setOn('readystatechange', f); } });
+  Object.defineProperty(MockXHR.prototype, 'onload', { get(){ return this._l.load || null; }, set(f){ this._setOn('load', f); } });
+  Object.defineProperty(MockXHR.prototype, 'onerror', { get(){ return this._l.error || null; }, set(f){ this._setOn('error', f); } });
+  Object.defineProperty(MockXHR.prototype, 'onloadend', { get(){ return this._l.loadend || null; }, set(f){ this._setOn('loadend', f); } });
+  Object.defineProperty(MockXHR.prototype, 'ontimeout', { get(){ return this._l.timeout || null; }, set(f){ this._setOn('timeout', f); } });
+  Object.defineProperty(MockXHR.prototype, 'onabort', { get(){ return this._l.abort || null; }, set(f){ this._setOn('abort', f); } });
+  MockXHR.prototype.send = function(body){
+    var self = this;
+    if (self._u.indexOf('musics.fcg') >= 0 && reportEnvelope) {
+      setTimeout(function(){
+        self.status = 200; self.readyState = 4;
+        self.responseText = JSON.stringify(reportEnvelope);
+        self.response = self.responseText;
+        if (self._l.load) self._l.load.call(self);
+        if (self._l.readystatechange) self._l.readystatechange.call(self);
+        if (self._l.loadend) self._l.loadend.call(self);
+      }, 0);
+      return;
+    }
+    if (blocked.test(self._u)) {
+      setTimeout(function(){
+        self.status = 200; self.readyState = 4; self.responseText = ''; self.response = '';
+        if (self._l.load) self._l.load.call(self);
+        if (self._l.readystatechange) self._l.readystatechange.call(self);
+        if (self._l.loadend) self._l.loadend.call(self);
+      }, 0);
+    } else {
+      var x = new RealXHR();
+      self._real = x;
+      x.onreadystatechange = function(){
+        self.readyState=x.readyState; self.status=x.status; self.statusText=x.statusText;
+        self.responseText=x.responseText; self.response=x.response; self.responseURL=x.responseURL;
+        if(self._l.readystatechange) self._l.readystatechange.call(self);
+      };
+      x.onload = function(){ if(self._l.load) self._l.load.call(self); if(self._l.loadend) self._l.loadend.call(self); };
+      x.onerror = function(){ if(self._l.error) self._l.error.call(self); };
+      x.ontimeout = function(){ if(self._l.timeout) self._l.timeout.call(self); };
+      x.onabort = function(){ if(self._l.abort) self._l.abort.call(self); };
+      x.open(this._m, this._u, this._async !== false);
+      x.send(body);
+    }
+  };
+  window.XMLHttpRequest = MockXHR;
+
+  var RealFetch = window.fetch;
+  window.fetch = function(url, opts){
+    var u = typeof url === 'string' ? url : (url && url.url) || '';
+    if (blocked.test(u)) {
+      return new Promise(function(resolve){ setTimeout(function(){ resolve(new Response('', { status: 200, statusText: 'OK' })); }, 0); });
+    }
+    var loc = localizeUrl(u);
+    if (loc !== u) {
+      return RealFetch.call(this, loc, opts);
+    }
+    return RealFetch.apply(this, arguments);
+  };
+  if (window.navigator && navigator.sendBeacon) {
+    navigator.sendBeacon = function(){ return true; };
+  }
+  var RealImage = window.Image;
+  function BlockedImage() {
+    var img = new RealImage();
+    var self = this;
+    Object.defineProperty(this, 'src', {
+      get: function(){ return img.src; },
+      set: function(v){
+        var s = String(v);
+        if (blocked.test(s)) { }
+        else { img.src = localizeUrl(s); }
+      }
+    });
+    this.removeAttribute = function(){};
+  }
+  window.Image = BlockedImage;
+})();</script>
+
+<script>
+/* static report page: no login needed (dev=1 bypasses the login gate). */
+window.__reportNoLogin = true;
+</script>
+<meta charset="utf-8"><title>QQ音乐</title><meta content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=0,viewport-fit=cover" name="viewport"><meta content="telephone=no" name="format-detection"><meta content="QQ音乐，发现更多好音乐。" name="description"><meta content="直播,专辑,歌曲,视频,歌手,QQ音乐" name="keywords"><script>!function(t,e,i){var n="orientationchange"in t?"orientationchange":"resize",a=e.documentElement;if(a.style="width:100vw",a.style.width.match("vw"))return!0;function h(){switch(i){case"height":var e=Math.max(a.clientHeight,t.innerHeight)/667*100||100;break;default:e=Math.max(a.clientWidth,t.innerWidth)/375*100||100}e<60&&(e=60),e>120&&(e=120),a.style.fontSize=e+"px"}t.addEventListener(n,h,!1),h()}(window,document,"width");</script><script>!function(){"use strict";function t(t){return"function"==typeof t}var n,e,r,i=document,o=setTimeout,a=window,c=window,u=c.innerHeight,f=c.localStorage,s=c.MutationObserver,d=c.performance,m=c.Promise,v=(d&&d.timing||{}).navigationStart,g=location.pathname,l=JSON.parse,h=JSON.stringify,p=a.TTI_LIMIT,I=!!(v&&s&&m),E=p||1e4,y=50,S="spd-"+g;function T(t){if(t)try{f.setItem(S,h(t))}catch(t){}}function w(){try{return f.removeItem(S)}catch(t){}}function L(t){return(0<t?t:Date.now())-v}function N(t){var n=t.textContent;return n&&n.trim()}function M(t){var n=t&&t.tagName;return n&&!/^(?:HEAD|META|LINK|STYLE|SCRIPT)$/.test(n)}i.addEventListener("DOMContentLoaded",function(){n=!0,e&&e()});var b,C,k,D,O=[],P=[],x={},A={},G=[],H=1,J=!1;function R(t){var n,e,r=0;return t!==i.body&&(n=t.getBoundingClientRect()).top<u&&0<n.width&&0<n.height&&("IMG"!==t.tagName?!N(t)&&"none"===getComputedStyle(t).backgroundImage||(r=1,(e=t.childNodes)&&e[0]&&(r+=Y(e))):t.src&&(r=1)),r}function _(){var t,n,e,r,i;function a(){r=L(),(i=r-e)-H<10?H<16?H*=2:H<25?H+=1:H=25:50<i&&(H=Math.max(1,H/2)),50<r-e&&(n=r),r-n<1e3&&r<E?c():J||(A.tti=n,T(A))}function c(){J||(e=L(),t=t||(n=e),D=o(a,H))}clearTimeout(D),c()}function B(t){if(0<t){var r=L(),i={t:r,s:t,m:0,p:b};b=i,A.fcp=A.fcp||r;for(var o=i;i=i.p;)r-i.t>y?delete i.p:(t+=i.s,i.s>o.s&&(o=i));(C?C.m:0)<=t&&(o.m=t,C!==o&&(C=o,A.fmp=o.t,a=_,n?a():e=a))}var a}function K(){B(R(this)),this.removeEventListener("load",K)}function Y(t){for(var n,e=0,r=0,i=t.length;r<i;r++){var o=t[r];"IMG"===o.tagName?o.addEventListener("load",K):M(o)?e+=R(o):(n=o)&&1===n.nodeType&&N(n)&&M(n.parentElement)&&(e+=1)}return e}function $(t,n){v&&0<t&&0<=n&&n<3e4&&(n|=0,!I||22!=t&&23!=t?P[t]=n:(A[22==t?"fmp":"tti"]=n,T(A),J=!0,k&&k.disconnect()))}function j(){var n=r.report;t(n)&&n()}r={version:4,enabled:I,flag:O,timing:P,_timing:P,start:v,now:L,last:function(){try{var t=f.getItem(S);return t&&l(t)}catch(t){}}(),result:A,ready:function(n){t(n)&&(G?G.push(n):n(A))},init:function(t){for(var n=0,e=t&&t.flag||[];n<e.length;n++)O[n]=e[n]},mark:function(t,n){$(t,L(n)),j()},markStart:function(t,n){x[t]=L(n)},markEnd:function(t,n){0<=x[t]&&($(t,L(n)-x[t]),j())}},I&&(w(),(k=new s(function(t){var n=0;t.forEach(function(t){n+=Y(t.addedNodes)}),B(n)})).observe(i,{childList:!0,subtree:!0}),o(function(){G&&(w(),k.disconnect(),A.tti||J||(A.tti=L()),G.forEach(function(t){return t(A)}),J=!0,G=null)},E)),a.SPD=r}();</script><script src="./lib/qmfe-fqm-sdk.js"></script><script src="./lib/qmfe-assets-retry.js"></script><script>SPD&&SPD.init&&SPD.init({flag:[1649,8,40]})</script><script>if(FQM&&FQM.init&&FQM.init({appId:"89ff1be2-9339-4813-8f46-6097b6b7bf28"}),/\bQQMusic\//.test(navigator.userAgent)){var originBind=window.addEventListener;window.addEventListener=function(i){"play"!==i&&originBind.apply(this,arguments)}}window._use_media_auto_focus=!1</script><script src="./lib/fixTopBar.js"></script><link href="./m/yp_2025_7f461/img/common.common.7b856082c.css" rel="stylesheet"><link href="./m/yp_2025_7f461/index.f846ff3f1.css" rel="stylesheet"></head><body class="page_downright"><svg style="display:none" xmlns="http://www.w3.org/2000/svg"><defs><symbol id="qqmusic_20_logo" viewBox="0 0 154 32"><path d="M24.63,3.7l-0.5-3.18c-1.55,4.53-5.46,7.98-8.68,9.65l6.42,10.91c0.47,0.81,0.77,1.51,0.84,2.38
+        c0.29,3.25-2.63,6.16-6.52,6.5c-3.89,0.34-7.27-2.03-7.56-5.28c-0.29-3.25,2.63-6.16,6.52-6.5c0.84-0.07,1.64-0.01,2.41,0.14
+        L11.22,7.5L9.93,5.29C9.62,4.76,10,4.09,10.62,4.09c3.55,0.02,7.5-0.43,10.99-2.09c-1.87-0.79-3.92-1.23-6.08-1.23
+        C6.96,0.79,0,7.65,0,16.13c0,8.48,6.96,15.34,15.53,15.34s15.53-6.87,15.53-15.34C31.05,11.02,28.53,6.49,24.63,3.7L24.63,3.7z
+         M94.43,7.58h-7.21L86.77,6.1h-2.63l0.46,1.48h-7.43v1.95h17.26V7.58z M92.33,16.19H78.14v3.88l-0.02,1.9v3.93h15.25l0.02-8.65
+        C93.4,16.66,92.92,16.18,92.33,16.19L92.33,16.19z M91.1,24H80.39v-1.99H91.1V24z M91.12,20.1H80.41v-2.02h10.16
+        c0.29,0,0.54,0.24,0.54,0.53L91.12,20.1L91.12,20.1z M92,10.33h-2.27L88.54,13h-5.52l-1.18-2.68h-2.27L80.75,13h-4.53v1.95h19.13V13
+        h-4.53L92,10.33z M97.09,25.07h2.46l2.77-6.48h-2.47L97.09,25.07z M112.4,18.59h-2.46l2.74,6.48h2.46L112.4,18.59z M114.14,16.98
+        v-1.9h-6.54l0.02-4.56l-2.15-0.44l-0.02,5h-4.59c-0.32,0-0.56-0.27-0.54-0.58l0.52-5.65l12.37-0.34v-1.9L98.92,6.99h-0.31
+        l-0.81,8.82c-0.06,0.62,0.44,1.16,1.06,1.16h6.59l-0.02,7.02h-2.66l0.58,1.91h4.23l0.02-8.92H114.14L114.14,16.98z M46.54,25.9
+        c1.63-0.02,3.14-0.54,4.36-1.42l1.01,1.42h2.75l-2.13-3.01c0.96-1.26,1.52-2.82,1.53-4.52l0.02-4.7c0.01-4.17-3.4-7.56-7.62-7.57
+        h-1.86c-4.22-0.01-7.65,3.35-7.66,7.53l-0.02,4.7c-0.01,4.17,3.4,7.56,7.62,7.57H46.54L46.54,25.9z M39.2,18.33l0.02-4.7
+        c0-2.94,2.42-5.32,5.39-5.31h1.86c2.97,0,5.38,2.4,5.37,5.34l-0.02,4.7c0,0.93-0.24,1.8-0.67,2.55l-1.95-2.74h-2.75l3.16,4.46
+        c-0.9,0.65-1.99,1.04-3.18,1.04h-1.86C41.61,23.66,39.2,21.26,39.2,18.33L39.2,18.33z M66.19,25.9c1.63-0.02,3.14-0.54,4.36-1.42
+        l1.02,1.42h2.75l-2.13-3.01c0.96-1.26,1.53-2.82,1.54-4.52l0.02-4.7c0.01-4.17-3.4-7.56-7.62-7.57h-1.86
+        c-4.22-0.01-7.65,3.35-7.66,7.53l-0.02,4.7c-0.01,4.17,3.4,7.56,7.62,7.57h1.99H66.19z M58.84,18.33l0.02-4.7
+        c0-2.94,2.42-5.32,5.39-5.31h1.86c2.97,0,5.38,2.4,5.37,5.34l-0.02,4.7c0,0.93-0.24,1.8-0.67,2.55l-1.95-2.74h-2.75l3.16,4.45
+        c-0.9,0.65-2,1.04-3.19,1.04h-1.86C61.23,23.66,58.83,21.26,58.84,18.33L58.84,18.33z M154,15.94c0-5.37-4.5-9.84-9.96-9.84
+        c-2.65,0-5.09,1.04-6.95,2.87c0.46,0.69,0.82,1.48,0.93,2.39c1.52-1.83,3.7-2.85,6.02-2.85c4.17,0,7.54,3.44,7.54,7.55
+        c0,3.68-3.06,7.43-7.54,7.43s-7.64-3.3-7.64-7.43c0-1.5,0-3.1-0.36-4.25c-0.8-3.44-3.81-5.73-7.64-5.73c-4.27,0-7.77,3.47-7.77,7.13
+        h2.44c0-3.01,3.04-4.72,5.33-4.72c2.68,0,4.87,1.48,5.33,3.89c0.23,1.01,0.23,2.62,0.23,3.66c0,5.37,4.53,9.84,10.09,9.84
+        C149.24,25.9,154,21.75,154,15.94L154,15.94z M134.59,23.49h-11.41c0.46-1.15,1.86-2.39,6.59-4.22c0.9-0.36,1.62-0.58,2.44-0.92
+        c-0.15-1.01-0.2-1.5-0.23-2.52c-0.8,0.38-2.44,1.04-3.01,1.24c-6.25,2.29-8.34,4.25-8.34,7.68v1.15h16.48
+        C136.14,25.25,135.38,24.54,134.59,23.49z"></path></symbol><symbol id="icon_search" viewBox="0 0 32 32"><title>搜索</title><path d="M31.52,29.22l-5.54-5.54c2-2.5,3.2-5.65,3.2-9.09C29.18,6.55,22.64,0,14.59,0S0,6.55,0,14.59
+        s6.55,14.59,14.59,14.59c3.44,0,6.59-1.2,9.09-3.2l5.54,5.54c0.32,0.32,0.73,0.48,1.15,0.48s0.83-0.16,1.15-0.48
+        C32.16,30.89,32.16,29.86,31.52,29.22z M3.26,14.59c0-6.25,5.09-11.33,11.33-11.33c6.25,0,11.33,5.09,11.33,11.33
+        c0,6.25-5.08,11.33-11.33,11.33C8.34,25.93,3.26,20.84,3.26,14.59z"></path></symbol><symbol id="icon_video_play_full" viewBox="0 0 32 32"><title>视频播放</title><path d="M21.6 30H10.4C4.7 30 0 25.3 0 19.6v-7.2C0 6.7 4.7 2 10.4 2h11.2C27.3 2 32 6.7 32 12.4v7.2C32 25.3 27.3 30 21.6 30zM10.4 4C5.8 4 2 7.8 2 12.4v7.2c0 4.6 3.8 8.4 8.4 8.4h11.2c4.6 0 8.4-3.8 8.4-8.4v-7.2C30 7.8 26.2 4 21.6 4H10.4zm1.8 17.1v-9.6c0-.5.4-.9.9-.9.2 0 .4.1.5.2l7.3 4.8c.4.3.6.9.3 1.3l-.3.3-7.3 4.8c-.4.3-1 .2-1.3-.3 0-.3-.1-.4-.1-.6z"></path></symbol><symbol id="icon_video_play" viewBox="0 0 32 32"><title>播放</title><path d="M5.6 26.716v-21.431c0-1.325 1.075-2.4 2.4-2.4 0.474 0 0.937 0.14 1.331 0.403l16.073 10.716c1.103 0.735 1.401 2.225 0.666 3.328-0.176 0.264-0.402 0.49-0.666 0.666l-16.073 10.716c-1.103 0.735-2.593 0.437-3.328-0.666-0.263-0.394-0.403-0.857-0.403-1.331z"></path></symbol><symbol id="icon_video_pause" viewBox="0 0 32 32"><title>暂停</title><path d="M8.8 3.2c1.767 0 3.2 1.433 3.2 3.2v19.2c0 1.767-1.433 3.2-3.2 3.2s-3.2-1.433-3.2-3.2v-19.2c0-1.767 1.433-3.2 3.2-3.2zM23.2 3.2c1.767 0 3.2 1.433 3.2 3.2v19.2c0 1.767-1.433 3.2-3.2 3.2s-3.2-1.433-3.2-3.2v-19.2c0-1.767 1.433-3.2 3.2-3.2z"></path></symbol><symbol id="icon_play" viewBox="0 0 32 32"><title>播放</title><path d="M16 0c8.837 0 16 7.163 16 16s-7.163 16-16 16c-8.837 0-16-7.163-16-16s7.163-16 16-16zM22.399 17.368c0.72-0.488 0.72-1.706 0-2.193l-7.98-5.406c-0.72-0.487-1.619 0.122-1.619 1.096v10.278c0 0.974 0.899 1.584 1.619 1.097l7.98-4.873z"></path></symbol><symbol id="icon_pause" viewBox="0 0 32 32"><title>暂停</title><path d="M16 0c-8.837 0-16 7.163-16 16v0c0 8.837 7.163 16 16 16v0c8.837 0 16-7.163 16-16v0c0-8.837-7.163-16-16-16v0zM20 9.6c0.884 0 1.6 0.716 1.6 1.6v9.6c0 0.884-0.716 1.6-1.6 1.6s-1.6-0.716-1.6-1.6v-9.6c0-0.884 0.716-1.6 1.6-1.6zM12 9.6c0.884 0 1.6 0.716 1.6 1.6v9.6c0 0.884-0.716 1.6-1.6 1.6s-1.6-0.716-1.6-1.6v-9.6c0-0.884 0.716-1.6 1.6-1.6z"></path></symbol><symbol id="icon_info" viewBox="0 0 32 32"><title>信息</title><path d="M16 2c7.732 0 14 6.266 14 14 0 7.732-6.266 14-14 14-7.732 0-14-6.266-14-14 0-7.732 6.266-14 14-14zM4 16c0 6.628 5.372 12 12 12s12-5.372 12-12c0-6.628-5.372-12-12-12s-12 5.372-12 12zM15.5 13.5h2v11h-2v-11zM15 10c0-0.828 0.673-1.5 1.5-1.5 0.828 0 1.5 0.673 1.5 1.5 0 0.828-0.673 1.5-1.5 1.5-0.828 0-1.5-0.673-1.5-1.5z"></path></symbol><symbol id="icon_like" viewBox="0 0 32 32"><title>喜欢</title><path d="M16 28c0 0 2.11-1.591 2.259-1.704 2.168-1.707 3.155-2.51 4.483-3.692 2.147-1.911 3.825-3.7 4.974-5.417 0.822-1.229 1.357-2.402 1.565-3.528 0.941-5.091-1.221-8.588-5.151-9.44-2.959-0.641-6.218 0.432-8.131 2.659-1.975-2.525-5.247-3.477-8.295-2.5-3.688 1.182-5.83 4.758-5.040 9.323 0.245 1.418 1.093 2.956 2.449 4.636 1.061 1.314 2.415 2.69 4.029 4.142 1.441 1.296 2.502 2.165 4.774 3.968l2.085 1.554zM10.486 21.014c-1.541-1.384-2.825-2.687-3.811-3.906-1.164-1.44-1.863-2.706-2.040-3.729-0.624-3.599 0.95-6.222 3.685-7.098 2.629-0.842 5.444 0.239 6.747 2.866l0.66 1.331c0.123 0.248 0.327 0.246 0.452 0.003l0.678-1.323c1.177-2.295 4.186-3.559 6.84-2.985 2.842 0.615 4.363 3.073 3.61 7.141-0.154 0.83-0.581 1.766-1.265 2.788-1.038 1.55-2.611 3.224-4.642 5.030-1.289 1.145-2.254 1.929-4.377 3.599-0.119 0.090-0.852 0.651-1.024 0.769-0.025-0.020-0.783-0.597-0.931-0.68-2.173-1.723-3.202-2.567-4.582-3.806z"></path></symbol><symbol id="icon_liked" viewBox="0 0 32 32"><title>已喜欢</title><path d="M16 28l2.259-1.704c2.168-1.707 3.155-2.51 4.483-3.692 2.147-1.911 3.825-3.7 4.974-5.417.822-1.229 1.357-2.402 1.565-3.528.941-5.091-1.221-8.588-5.151-9.44-2.959-.641-6.218.432-8.131 2.659-1.975-2.525-5.247-3.477-8.295-2.5-3.688 1.182-5.83 4.758-5.04 9.323.245 1.418 1.093 2.956 2.449 4.636 1.061 1.314 2.415 2.69 4.029 4.142 1.441 1.296 2.502 2.165 4.774 3.968l2.085 1.554L16 28z"></path></symbol><symbol id="icon_bgm" viewBox="0 0 32 32"><title>背景音乐开启</title><path d="M16,0C7.16,0,0,7.16,0,16s7.16,16,16,16s16-7.16,16-16S24.84,0,16,0z M16,29.71C8.43,29.71,2.29,23.57,2.29,16
+        S8.43,2.29,16,2.29S29.71,8.43,29.71,16S23.57,29.71,16,29.71z M22.13,8.89v1.6c0,0.5-0.35,0.93-0.84,1.03l-3.21,0.63v9.11
+        c0,0.2-0.06,0.38-0.15,0.54c-0.34,1.65-1.94,2.9-3.88,2.9c-2.18,0-3.95-1.59-3.95-3.55c0-1.96,1.77-3.55,3.95-3.55
+        c0.68,0,1.31,0.17,1.87,0.44V9.7c0-0.6,0.48-1.08,1.08-1.08c0.02,0,0.03,0,0.05,0.01l3.83-0.76C21.53,7.74,22.13,8.23,22.13,8.89z"></path></symbol><symbol id="icon_bgm_off" viewBox="0 0 32 32"><title>背景音乐关闭</title><path d="M16,0C7.16,0,0,7.16,0,16s7.16,16,16,16s16-7.16,16-16S24.84,0,16,0z M16,29.71C8.43,29.71,2.29,23.57,2.29,16
+        S8.43,2.29,16,2.29S29.71,8.43,29.71,16S23.57,29.71,16,29.71z M15.92,16.24l2.16,2.16v2.87c0,0.2-0.06,0.38-0.15,0.54
+        c-0.34,1.65-1.94,2.9-3.88,2.9c-2.18,0-3.95-1.59-3.95-3.55c0-1.96,1.77-3.55,3.95-3.55c0.68,0,1.31,0.17,1.87,0.44V16.24z
+         M24.14,20.77c0.3,0.3,0.3,0.78,0,1.08c-0.3,0.3-0.78,0.3-1.08,0L10.89,9.68c-0.3-0.3-0.3-0.78,0-1.08c0.3-0.3,0.78-0.3,1.08,0
+        l3.95,3.95V9.7c0-0.6,0.48-1.08,1.08-1.08c0.02,0,0.03,0,0.05,0.01l3.83-0.76c0.65-0.13,1.25,0.37,1.25,1.03v1.6
+        c0,0.5-0.35,0.93-0.84,1.03l-3.21,0.63v2.56L24.14,20.77z"></path></symbol><symbol id="icon_share" viewBox="0 0 34 34"><path d="M15.2002 2.40527C12.4921 2.41493 11.2677 2.46292 10.2734 2.71191C6.55101 3.64433 3.64433 6.55101 2.71191 10.2734C2.41846 11.4453 2.40039 12.9366 2.40039 16.7998C2.40039 20.6635 2.41837 22.1553 2.71191 23.3271C3.64439 27.0495 6.55108 29.9563 10.2734 30.8887C11.4452 31.1821 12.9368 31.2002 16.7998 31.2002C20.6635 31.2002 22.1553 31.1822 23.3271 30.8887C27.0495 29.9562 29.9562 27.0495 30.8887 23.3271C31.1377 22.3329 31.1857 21.1084 31.1953 18.4004H33.5957C33.5881 21.0874 33.5409 22.616 33.2168 23.9102L33.1016 24.3369C31.844 28.7129 28.3483 32.1051 23.9102 33.2168L23.6191 33.2842C22.1393 33.6003 20.2867 33.5996 16.7998 33.5996C13.3134 33.5996 11.4611 33.6002 9.98145 33.2842L9.68945 33.2168C5.25137 32.105 1.75555 28.7129 0.498047 24.3369L0.383789 23.9102C0.000190198 22.3787 0 20.519 0 16.7998C1.1149e-10 13.3133 0.000368423 11.4612 0.316406 9.98145L0.383789 9.68945C1.49566 5.25126 4.88751 1.7554 9.26367 0.498047L9.68945 0.383789C10.9837 0.0595957 12.5126 0.0107468 15.2002 0.00292969V2.40527ZM33.5996 10.4004H31.2002V4.09668L17.6484 17.6484L15.9512 15.9512L29.502 2.40039H23.2002V0H33.5996V10.4004Z"></path></symbol><symbol id="icon_arr" viewBox="0 0 32 32"><path d="M21.98 17.257l-9.428 9.428c-0.347 0.347-0.91 0.347-1.257 0l-1.257-1.257c-0.347-0.347-0.347-0.91 0-1.257l8.215-8.216-8.215-8.216c-0.347-0.347-0.347-0.91 0-1.257l1.257-1.257c0.347-0.347 0.91-0.347 1.257 0l9.428 9.428c0.329 0.329 0.502 0.755 0.519 1.185v0.233c-0.017 0.431-0.19 0.856-0.519 1.185z"></path></symbol></defs></svg><section id="js_app"></section><script src="./lib/polyfill.min.js"></script><script src="./lib/react-18.2.0.min.js"></script><script src="./lib/react-dom-18.2.0.min.js"></script><script src="./lib/music-react-2.3.0.min.js"></script><script src="./lib/pixi.min.js"></script><script src="./lib/pixi-spine.min.js"></script><script src="./lib/qmplayer.music.js"></script><script src="./m/yp_2025_7f461/img/common.bundle.f34c0dd59.js"></script><script src="./m/yp_2025_7f461/index.1136cadaa.js"></script>
+
+<script>
+/* offline BGM: wire the bgm toggle to local mp3 */
+(function(){
+  var localBgm = 'lib/bgm.mp3';
+  var audioEl = null;
+  function getAudio(){
+    if (!audioEl) {
+      var els = document.querySelectorAll('audio');
+      audioEl = els.length ? els[0] : null;
+      if (!audioEl) { audioEl = new Audio(); audioEl.style.cssText='display:none'; document.body.appendChild(audioEl); }
+    }
+    return audioEl;
+  }
+  var playing = false;
+  function toggleBgm(t){
+    playing = !playing;
+    var a = getAudio();
+    if (!a) return;
+    a.src = localBgm;
+    a.loop = true;
+    if (playing) { a.play().catch(function(){}); }
+    else { a.pause(); }
+    var icon = t.querySelector('use');
+    if (icon) icon.setAttribute('xlink:href', playing ? '#icon_bgm' : '#icon_bgm_off');
+  }
+  // use pointerdown + mousedown capture (React uses click; this runs first)
+  document.addEventListener('pointerdown', function(e){
+    var t = e.target && e.target.closest ? e.target.closest('.bgmusic') : null;
+    if (t) { toggleBgm(t); e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  document.addEventListener('touchend', function(e){
+    var t = e.target && e.target.closest ? e.target.closest('.bgmusic') : null;
+    if (t) { toggleBgm(t); e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  window.__bgmInjected = true;
+})();
+</script>
+
+</body></html>
