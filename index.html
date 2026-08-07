@@ -61,6 +61,41 @@
       if (resolved !== t.src) { t.src = resolved; }
     }
   }, true);
+  // MutationObserver 主动替换：任何新 <img> 出现时立即把命中 images 的 src 换成 data URL，
+  // 不依赖 error 事件（避免歌手图绕过 fixUrl 且加载 NAS 失败前不触发 error）
+  function patchImgs() {
+    var imgs = document.querySelectorAll('img');
+    for (var i = 0; i < imgs.length; i++) {
+      var src = imgs[i].getAttribute('src') || imgs[i].src;
+      var resolved = resolveEmbedded(src);
+      if (resolved !== src) { imgs[i].src = resolved; }
+    }
+  }
+  var imgObs = new MutationObserver(function(muts) {
+    for (var i = 0; i < muts.length; i++) {
+      var added = muts[i].addedNodes;
+      for (var j = 0; j < added.length; j++) {
+        var node = added[j];
+        if (node && node.nodeType === 1) {
+          if (node.tagName === 'IMG') {
+            var s = node.getAttribute('src') || '';
+            var r = resolveEmbedded(s);
+            if (r !== s) node.setAttribute('src', r);
+          }
+          patchImgs();
+        }
+      }
+    }
+  });
+  function startImgObs() {
+    if (document.body) {
+      imgObs.observe(document.body, { childList: true, subtree: true });
+      patchImgs();
+    } else {
+      document.addEventListener('DOMContentLoaded', startImgObs);
+    }
+  }
+  startImgObs();
 
   var RealXHR = window.XMLHttpRequest;
   function MockXHR() { this._l = {}; this._on = {}; }
