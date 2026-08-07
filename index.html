@@ -19,19 +19,32 @@
     return s;
   }
 
-  /* ---- report data injected via #report-payload=<base64url(json)> ---- */
+  /* ---- report data injected via #report-payload=<base64url(json)> ----
+     or via localStorage '__report_payload' (App JS-injected, avoids 2MB URL cap). */
   var reportEnvelope = null;
   try {
-    var raw = decodeURIComponent((location.hash||'').replace(/^#/, ''));
-    var iq = raw.indexOf('report-payload=');
-    if (iq >= 0) {
-      var b64 = raw.slice(iq + 'report-payload='.length);
-      var bin = atob(b64.replace(/-/g,'+').replace(/_/g,'/'));
-      reportEnvelope = JSON.parse(new TextDecoder().decode(
-        new Uint8Array([].map.call(bin, function(c){ return c.charCodeAt(0); }))
-      ));
-      window.__reportEnvelope = reportEnvelope;
+    // 优先 localStorage（App 用 runJavaScript 写入，URL 不背 payload）
+    var lsPayload = null;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        lsPayload = localStorage.getItem('__report_payload');
+      }
+    } catch (e) { lsPayload = null; }
+    if (lsPayload) {
+      reportEnvelope = JSON.parse(lsPayload);
+    } else {
+      // 回退：hash 注入（旧版浏览器手动拼 URL 场景）
+      var raw = decodeURIComponent((location.hash||'').replace(/^#/, ''));
+      var iq = raw.indexOf('report-payload=');
+      if (iq >= 0) {
+        var b64 = raw.slice(iq + 'report-payload='.length);
+        var bin = atob(b64.replace(/-/g,'+').replace(/_/g,'/'));
+        reportEnvelope = JSON.parse(new TextDecoder().decode(
+          new Uint8Array([].map.call(bin, function(c){ return c.charCodeAt(0); }))
+        ));
+      }
     }
+    window.__reportEnvelope = reportEnvelope;
   } catch (e) { console.warn('report-payload parse failed', e); }
 
   // ---- 封面图内嵌：images 映射 {coverId: dataURL}，把图片 URL 替换成 data URL ----
@@ -52,6 +65,26 @@
     var cid = m[1];
     var dataUrl = embeddedImages[cid];
     return dataUrl ? dataUrl : url;
+  }
+  // ---- 预替换：在 bundle 读取数据前，把所有含 coverId= 的 pic 字段换成内嵌 data URL ----
+  // 歌手榜/忠实歌迷等页面用裸 <img src={singer.pic}>（不经 fixUrl/un()），直接拿到的就是
+  // FeiNiu 跨域 URL，加载失败后 onError 会把 src 永久换成灰色占位图。这里把数据里的
+  // pic 预先替换成 data URL，任何页面拿到手就是可显示的本地图，彻底绕开跨域。
+  if (embeddedImages && reportEnvelope && reportEnvelope.req_0 && reportEnvelope.req_0.data) {
+    try {
+      (function patchPics(node) {
+        if (!node) return;
+        if (Object.prototype.toString.call(node) === '[object Object]') {
+          if (typeof node.pic === 'string') node.pic = resolveEmbedded(node.pic);
+          for (var k in node) { if (k !== 'pic') patchPics(node[k]); }
+        } else if (Object.prototype.toString.call(node) === '[object Array]') {
+          for (var i = 0; i < node.length; i++) patchPics(node[i]);
+        }
+      })(reportEnvelope.req_0.data);
+    } catch (e) {
+      // 预替换失败不阻塞，退化为原有 MutationObserver/error 兜底
+      console.warn('report pic pre-replace failed', e);
+    }
   }
   // 全局图片加载：src 命中 images 映射时换成 data URL
   document.addEventListener('error', function(e) {
@@ -198,6 +231,49 @@ window.__reportNoLogin = true;
 /* 全屏沉浸模式下状态栏隐藏，右上角 BGM 按钮贴到屏幕顶，加安全间距下移 */
 .mod_header { padding-top: 12px !important; }
 </style>
+<style>
+/* 隐藏分享/解读按钮：总结页「分享领专属勋章/分享我的年度总结」「查看你的听歌报告解读」，
+   以及勋章页「分享/开启热爱PK」——这些依赖 QQ 分享与外部落地页，feiniu 环境不可用。
+   保留页面布局，仅隐藏按钮（点击行为一并屏蔽）。 */
+.result_box__btn,
+.result_box__link,
+.top__ctrl_share,
+.top__ctrl_btn,
+.top__link {
+  display: none !important;
+  pointer-events: none !important;
+}
+</style>
+<style>
+/* 总结页昵称标题修复：
+   CSS 用 mask_tit_8.jpg 背景图 + -webkit-text-fill-color:transparent 遮罩文字，
+   但该图片在本地镜像缺失 → 昵称「XXX的2025年度总结」完全透明不可见，
+   顶部只剩皮肤名。改为正常文字色，恢复标题显示。 */
+.result__username {
+  background-image: none !important;
+  -webkit-text-fill-color: inherit !important;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.4);
+}
+</style>
+<style>
+/* 封面边框修复：
+   - 歌曲页封面原 CSS 依赖 .static 类才可见（visibility:hidden 默认隐藏），
+     feiniu URL 不带 static=1 → 封面不显示。强制可见。
+   - 歌单页/歌曲页封面用内嵌 data URL（无原版 QQ 图的自带装饰边框），
+     补真实 border + 内边距，尽量还原原版观感。 */
+.page_song_year__cover {
+  visibility: visible !important;
+}
+.page_playlist_year .album__media_img,
+.page_song_year__cover_img,
+.page_songwriter__media_img,
+.page_album_year .album__media_img {
+  border: 1px solid rgba(0,0,0,0.15);
+  box-sizing: border-box;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.35);
+}
+</style>
 </head><body class="page_downright"><svg style="display:none" xmlns="http://www.w3.org/2000/svg"><defs><symbol id="qqmusic_20_logo" viewBox="0 0 154 32"><path d="M24.63,3.7l-0.5-3.18c-1.55,4.53-5.46,7.98-8.68,9.65l6.42,10.91c0.47,0.81,0.77,1.51,0.84,2.38
         c0.29,3.25-2.63,6.16-6.52,6.5c-3.89,0.34-7.27-2.03-7.56-5.28c-0.29-3.25,2.63-6.16,6.52-6.5c0.84-0.07,1.64-0.01,2.41,0.14
         L11.22,7.5L9.93,5.29C9.62,4.76,10,4.09,10.62,4.09c3.55,0.02,7.5-0.43,10.99-2.09c-1.87-0.79-3.92-1.23-6.08-1.23
@@ -316,6 +392,10 @@ window.__reportNoLogin = true;
     [/超酷老粉/g, '忠实听众'],
     [/音乐人年度盘点/g, '年度音乐盘点'],
     [/打开QQ音乐APP/g, '打开飞牛音乐APP'],
+    // 无作曲者/作词者数据源，页面用年度歌手替代数据 → 标题改「你的年度音乐人」
+    // （不能叫「你的年度歌手」，会与忠实歌迷页重复）
+    [/你的年度作曲者/g, '你的年度音乐人'],
+    [/你的年度作词者/g, '你的年度音乐人'],
   ];
   // 2025 数字单独处理（避免误伤 URL/ID），只在文本节点里替换
   function replaceText(s) {
@@ -332,9 +412,15 @@ window.__reportNoLogin = true;
   function fixNode(node) {
     if (node.nodeType === 3) { // TEXT_NODE
       var v = node.nodeValue;
-      if (v && (v.indexOf('2025') >= 0 || v.indexOf('QQ音乐') >= 0)) {
-        node.nodeValue = replaceText(v);
+      if (!v) return;
+      // 命中任一 REPLACE 规则或含年份才处理（避免全量扫描无谓开销）
+      var needFix = v.indexOf('2025') >= 0 || v.indexOf('QQ音乐') >= 0;
+      if (!needFix) {
+        for (var i = 0; i < REPLACE.length; i++) {
+          if (REPLACE[i][0].test(v)) { needFix = true; break; }
+        }
       }
+      if (needFix) node.nodeValue = replaceText(v);
     }
   }
   // 扫描并修复一个元素子树
@@ -357,15 +443,64 @@ window.__reportNoLogin = true;
     var mo = new MutationObserver(function(muts) {
       for (var i = 0; i < muts.length; i++) {
         var m = muts[i];
+        // childList：新增节点 → 扫描修复
         for (var j = 0; j < m.addedNodes.length; j++) {
           scan(m.addedNodes[j]);
         }
+        // characterData：React 原地更新文本节点（如昵称/年份异步到达后重渲染）
+        // 会直接改 nodeValue 而不新增节点，需单独处理，否则年份替换被覆盖后漏修。
+        if (m.type === 'characterData' && m.target) {
+          scan(m.target);
+        }
       }
     });
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
   }
   if (document.body) init();
   else document.addEventListener('DOMContentLoaded', init);
+})();
+</script>
+
+<script>
+/* 收藏年度歌单：拦截 bundle 的 QQ SDK 收藏逻辑，改为通知 App 创建 FeiNiu 歌单。
+   bundle 的收藏按钮调 QQ musicu.fcg 接口（feiniu 环境不可用），这里在捕获阶段
+   拦截点击，从 payload 的 page10.songList（原始 track guid）收集歌曲，经
+   ReportBridge JS channel 发给 App，由 App 调 FeiNiu 歌单 API 创建并加歌。 */
+(function(){
+  function collectYear() {
+    try {
+      var env = window.__reportEnvelope || null;
+      if (!env || !env.req_0 || !env.req_0.data) return null;
+      var data = env.req_0.data;
+      var songList = (data.page10 && data.page10.songList) || [];
+      var year = data.year || new Date().getFullYear();
+      if (!songList.length) return null;
+      return { name: year + '年度音乐', songIds: songList };
+    } catch (e) { return null; }
+  }
+  function onCollectClick(e) {
+    var t = e.target;
+    var btn = t && t.closest ? t.closest('.year__btn') : null;
+    if (!btn) return;
+    // 阻止 bundle 的 QQ SDK 收藏
+    e.preventDefault();
+    e.stopPropagation();
+    var payload = collectYear();
+    if (!payload) {
+      console.log('[REPORT-DIAG] collect: no songList');
+      return;
+    }
+    if (window.ReportBridge && window.ReportBridge.postMessage) {
+      window.ReportBridge.postMessage(JSON.stringify(payload));
+      console.log('[REPORT-DIAG] collect sent: ' + payload.songIds.length + ' songs');
+    }
+  }
+  // 捕获阶段拦截，先于 bundle 的 React onClick
+  document.addEventListener('click', onCollectClick, true);
 })();
 </script>
 
