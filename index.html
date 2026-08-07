@@ -30,6 +30,7 @@
       reportEnvelope = JSON.parse(new TextDecoder().decode(
         new Uint8Array([].map.call(bin, function(c){ return c.charCodeAt(0); }))
       ));
+      window.__reportEnvelope = reportEnvelope;
     }
   } catch (e) { console.warn('report-payload parse failed', e); }
 
@@ -229,6 +230,81 @@ window.__reportNoLogin = true;
     if (t) { toggleBgm(t); e.preventDefault(); e.stopPropagation(); }
   }, true);
   window.__bgmInjected = true;
+})();
+</script>
+
+<script>
+/* 品牌中性化 + 动态年份：把 QQ音乐→飞牛音乐，2025→App 传入的当前年份 */
+(function(){
+  function readYear() {
+    try {
+      var env = window.__reportEnvelope || null;
+      if (env && env.req_0 && env.req_0.data && env.req_0.data.year) {
+        return String(env.req_0.data.year);
+      }
+    } catch(e) {}
+    return String(new Date().getFullYear());
+  }
+  var year = readYear();
+  window.__reportYear = year;
+  // 品牌替换映射
+  var REPLACE = [
+    [/QQ音乐/g, '飞牛音乐'],
+    [/豪华绿钻会员/g, '高级会员'],
+    [/超级会员/g, '高级会员'],
+    [/超酷老粉/g, '忠实听众'],
+    [/音乐人年度盘点/g, '年度音乐盘点'],
+    [/打开QQ音乐APP/g, '打开飞牛音乐APP'],
+  ];
+  // 2025 数字单独处理（避免误伤 URL/ID），只在文本节点里替换
+  function replaceText(s) {
+    if (!s) return s;
+    // 品牌字样
+    for (var i = 0; i < REPLACE.length; i++) {
+      s = s.replace(REPLACE[i][0], REPLACE[i][1]);
+    }
+    // 年份：2025 → 实际年份（文本节点里的裸年份）
+    s = s.replace(/2025/g, year);
+    return s;
+  }
+  // 替换单个文本节点
+  function fixNode(node) {
+    if (node.nodeType === 3) { // TEXT_NODE
+      var v = node.nodeValue;
+      if (v && (v.indexOf('2025') >= 0 || v.indexOf('QQ音乐') >= 0)) {
+        node.nodeValue = replaceText(v);
+      }
+    }
+  }
+  // 扫描并修复一个元素子树
+  function scan(el) {
+    if (!el) return;
+    if (el.nodeType === 3) { fixNode(el); return; }
+    if (el.nodeType !== 1) return;
+    // 跳过 SCRIPT/STYLE
+    var tag = (el.tagName || '').toLowerCase();
+    if (tag === 'script' || tag === 'style') return;
+    var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+    var nodes = [];
+    var n;
+    while (n = walker.nextNode()) { nodes.push(n); }
+    for (var i = 0; i < nodes.length; i++) fixNode(nodes[i]);
+  }
+  // 初始扫描 + MutationObserver 持续替换（React 动态渲染）
+  function init() {
+    scan(document.body);
+    var mo = new MutationObserver(function(muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var m = muts[i];
+        for (var j = 0; j < m.addedNodes.length; j++) {
+          scan(m.addedNodes[j]);
+        }
+      }
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.body) init();
+  else document.addEventListener('DOMContentLoaded', init);
 })();
 </script>
 
