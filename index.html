@@ -196,7 +196,7 @@ window.__reportNoLogin = true;
 </style>
 <style>
 /* 全屏沉浸模式下状态栏隐藏，右上角 BGM 按钮贴到屏幕顶，加安全间距下移 */
-.mod_header { padding-top: env(safe-area-inset-top, 12px); }
+.mod_header { padding-top: 4px !important; }
 </style>
 </head><body class="page_downright"><svg style="display:none" xmlns="http://www.w3.org/2000/svg"><defs><symbol id="qqmusic_20_logo" viewBox="0 0 154 32"><path d="M24.63,3.7l-0.5-3.18c-1.55,4.53-5.46,7.98-8.68,9.65l6.42,10.91c0.47,0.81,0.77,1.51,0.84,2.38
         c0.29,3.25-2.63,6.16-6.52,6.5c-3.89,0.34-7.27-2.03-7.56-5.28c-0.29-3.25,2.63-6.16,6.52-6.5c0.84-0.07,1.64-0.01,2.41,0.14
@@ -268,6 +268,28 @@ window.__reportNoLogin = true;
     var t = e.target && e.target.closest ? e.target.closest('.bgmusic') : null;
     if (t) { toggleBgm(t); e.preventDefault(); e.stopPropagation(); }
   }, true);
+  // 进入报告后自动播放 BGM（配合 WebView 的 setMediaPlaybackRequiresUserGesture(false)）
+  function tryAutoPlay() {
+    try {
+      var a = getAudio();
+      if (!a) return;
+      a.src = localBgm;
+      a.loop = true;
+      a.volume = 1;
+      a.play().then(function(){
+        playing = true;
+        // 同步 BGM 按钮图标为开启态
+        var icon = document.querySelector('.bgmusic use');
+        if (icon) icon.setAttribute('xlink:href', '#icon_bgm');
+      }).catch(function(){});
+    } catch(e) {}
+  }
+  // 等页面渲染完 + 一次用户交互兜底（部分 WebView 需手势才放行音频）
+  window.addEventListener('load', function(){ setTimeout(tryAutoPlay, 1000); });
+  document.addEventListener('pointerdown', function once(){
+    tryAutoPlay();
+    document.removeEventListener('pointerdown', once);
+  }, { once: true });
   window.__bgmInjected = true;
 })();
 </script>
