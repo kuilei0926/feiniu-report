@@ -33,6 +33,34 @@
     }
   } catch (e) { console.warn('report-payload parse failed', e); }
 
+  // ---- 封面图内嵌：images 映射 {coverId: dataURL}，把图片 URL 替换成 data URL ----
+  // 报告页在 A 域名、封面在 B 域名（FeiNiu 服务器）是跨域请求，WebView 可能因
+  // cookie/CORS 加载失败。App 已把封面图下载成 base64 内嵌在 payload 的 images 里，
+  // 这里把匹配的图片 URL 替换成本地 data URL，彻底绕开跨域。
+  var embeddedImages = null;
+  try {
+    embeddedImages = (reportEnvelope && reportEnvelope.req_0 && reportEnvelope.req_0.data)
+      ? reportEnvelope.req_0.data.images : null;
+  } catch (e) { embeddedImages = null; }
+  // 暴露到 window，供 bundle 的 un()/fixUrl 读取（封面 URL → data URL 替换）
+  window.__embeddedImages = embeddedImages;
+  function resolveEmbedded(url) {
+    if (!embeddedImages || !url) return url;
+    var m = /coverId=([^&]+)/.exec(String(url));
+    if (!m) return url;
+    var cid = m[1];
+    var dataUrl = embeddedImages[cid];
+    return dataUrl ? dataUrl : url;
+  }
+  // 全局图片加载：src 命中 images 映射时换成 data URL
+  document.addEventListener('error', function(e) {
+    var t = e.target;
+    if (t && t.tagName === 'IMG' && t.src) {
+      var resolved = resolveEmbedded(t.src);
+      if (resolved !== t.src) { t.src = resolved; }
+    }
+  }, true);
+
   var RealXHR = window.XMLHttpRequest;
   function MockXHR() { this._l = {}; this._on = {}; }
   MockXHR.prototype.open = function(m, u, async){ this._m=m; this._u=localizeUrl(u); this._async = async !== false; };
@@ -204,4 +232,17 @@ window.__reportNoLogin = true;
 })();
 </script>
 
+<script>
+/* 图片加载诊断：把所有 <img> 加载失败打印到 console，便于定位封面/头像不显示原因 */
+(function(){
+  function onErr(e){
+    var t = e.target;
+    console.warn('[IMG-FAIL] ' + (t && t.src || 'unknown') + ' | complete=' + (t&&t.complete) + ' | naturalWidth=' + (t&&t.naturalWidth));
+  }
+  document.addEventListener('error', function(e){
+    var t = e.target;
+    if (t && t.tagName === 'IMG') onErr(e);
+  }, true);
+})();
+</script>
 </body></html>
